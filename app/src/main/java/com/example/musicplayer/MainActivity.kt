@@ -8,10 +8,13 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -25,9 +28,13 @@ import androidx.media3.session.SessionToken
 
 class MainActivity : ComponentActivity() {
     private var controller: MediaController? = null
+    private val allItems = ArrayList<MediaItem>()
+    private val allTitles = ArrayList<String>()
     private val items = ArrayList<MediaItem>()
     private val titles = ArrayList<String>()
     private lateinit var adapter: ArrayAdapter<String>
+    private lateinit var status: TextView
+    private var query = ""
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -45,7 +52,19 @@ class MainActivity : ComponentActivity() {
             text = "موسيقاي"
             textSize = 24f
             setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 24)
+            setPadding(0, 0, 0, 16)
+        }
+        val search = EditText(this).apply {
+            hint = "ابحث عن أغنية"
+            setHintTextColor(Color.GRAY)
+            setTextColor(Color.WHITE)
+            setSingleLine(true)
+            setBackgroundColor(Color.parseColor("#2A2A2A"))
+            setPadding(24, 24, 24, 24)
+        }
+        status = TextView(this).apply {
+            setTextColor(Color.LTGRAY)
+            setPadding(0, 16, 0, 16)
         }
         val list = ListView(this)
         adapter = object : ArrayAdapter<String>(
@@ -65,6 +84,14 @@ class MainActivity : ComponentActivity() {
                 it.play()
             }
         }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) {
+                query = s?.toString()?.trim() ?: ""
+                applyFilter()
+            }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
 
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -82,6 +109,8 @@ class MainActivity : ComponentActivity() {
         buttons.addView(next)
 
         root.addView(title)
+        root.addView(search)
+        root.addView(status)
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(buttons)
         setContentView(root)
@@ -103,37 +132,57 @@ class MainActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, audioPerm) == PackageManager.PERMISSION_GRANTED) {
             loadSongs()
         } else {
+            status.text = "الإذن غير ممنوح. فعّله من إعدادات التطبيق."
             permLauncher.launch(perms.toTypedArray())
         }
     }
 
     private fun loadSongs() {
+        allItems.clear()
+        allTitles.clear()
+        try {
+            val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE)
+            contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                MediaStore.Audio.Media.TITLE + " ASC"
+            )?.use { c ->
+                val idCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val titleCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                while (c.moveToNext()) {
+                    val uri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(idCol)
+                    )
+                    val name = c.getString(titleCol) ?: "؟"
+                    allTitles.add(name)
+                    allItems.add(
+                        MediaItem.Builder()
+                            .setUri(uri)
+                            .setMediaMetadata(MediaMetadata.Builder().setTitle(name).build())
+                            .build()
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            status.text = "تعذّر قراءة الأغاني: " + e.message
+            return
+        }
+        applyFilter()
+    }
+
+    private fun applyFilter() {
         items.clear()
         titles.clear()
-        val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE)
-        contentResolver.query(
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            MediaStore.Audio.Media.IS_MUSIC + " != 0",
-            null,
-            MediaStore.Audio.Media.TITLE + " ASC"
-        )?.use { c ->
-            val idCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val titleCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            while (c.moveToNext()) {
-                val uri = ContentUris.withAppendedId(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(idCol)
-                )
-                val name = c.getString(titleCol) ?: "؟"
-                titles.add(name)
-                items.add(
-                    MediaItem.Builder()
-                        .setUri(uri)
-                        .setMediaMetadata(MediaMetadata.Builder().setTitle(name).build())
-                        .build()
-                )
+        for (i in allTitles.indices) {
+            if (query.isEmpty() || allTitles[i].contains(query, ignoreCase = true)) {
+                titles.add(allTitles[i])
+                items.add(allItems[i])
             }
         }
+        status.text = if (allTitles.isEmpty()) "لا توجد أغانٍ على هاتفك."
+        else "عدد النتائج: " + titles.size
         adapter.notifyDataSetChanged()
     }
 
